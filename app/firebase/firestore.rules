@@ -1,0 +1,181 @@
+rules_version = '2';
+
+// Sanaï3i : à coller dans Firestore > Règles, puis « Publier ».
+service cloud.firestore {
+  match /databases/{base}/documents {
+
+    // ----- Identité -----
+    function connecte() { return request.auth != null; }
+    function moi() { return request.auth.uid; }
+    function tel() { return request.auth.token.get('phone_number', ''); }
+    function verifie() { return connecte() && tel() != ''; }
+
+    // Numéro de l'équipe : seul à pouvoir modérer.
+    function equipe() { return verifie() && tel() == '+21660000999'; }
+    function estMonTel(t) { return verifie() && tel() == '+216' + t; }
+
+    // ----- Outils -----
+    function avant() { return resource.data; }
+    function apres() { return request.resource.data; }
+    function change(champs) {
+      return apres().diff(avant()).affectedKeys().hasOnly(champs);
+    }
+    function texte(v, max) { return v is string && v.size() <= max; }
+    function note(v) { return v is int && v >= 1 && v <= 5; }
+    function recent(d) {
+      return d is timestamp && d <= request.time + duration.value(1, 'h');
+    }
+    function artisan(id) {
+      return get(/databases/$(base)/documents/artisans/$(string(id))).data;
+    }
+
+    // ----- Comptes clients : privés -----
+    match /clients/{uid} {
+      allow read: if connecte() && uid == moi();
+      allow create, update: if verifie() && uid == moi()
+        && apres().keys().hasOnly(['id', 'telephone', 'nom', 'langue', 'verifie'])
+        && estMonTel(apres().telephone)
+        && texte(apres().nom, 40) && apres().verifie == true;
+    }
+
+    // ----- Artisans -----
+    match /artisans/{id} {
+      function contenuValide(d) {
+        return texte(d.nom, 60) && texte(d.titre, 80)
+          && texte(d.description, 1000)
+          && d.photos is list && d.photos.size() <= 8
+          && d.prestations is list && d.prestations.size() <= 20
+          && d.specialites is list && d.specialites.size() <= 20
+          && d.metier is int && d.zone is int
+          && d.rayonKm is int && d.rayonKm <= 50;
+      }
+      // « Disponible maintenant » : profil validé, 24 h au plus.
+      function dispoValide(d) {
+        return d.disponibilite == null
+          || d.disponibilite.active == false
+          || (d.statutProfil == 'valide'
+              && d.disponibilite.fin is timestamp
+              && d.disponibilite.fin <= request.time + duration.value(25, 'h'));
+      }
+
+      allow read: if connecte()
+        && (avant().statutProfil == 'valide' || estMonTel(avant().telephone) || equipe());
+
+      // Un profil par numéro : l'identifiant est le numéro lui-même.
+      allow create: if equipe() || (
+        estMonTel(apres().telephone)
+        && id == apres().telephone && string(apres().id) == id
+        && apres().keys().hasOnly(['id', 'telephone', 'nom', 'langue', 'metier',
+          'zone', 'inscritLe', 'titre', 'description', 'whatsapp', 'rayonKm',
+          'specialites', 'photos', 'prestations', 'statutProfil', 'motifRefus',
+          'disponibilite', 'latitude', 'longitude'])
+        && apres().statutProfil == 'enAttente' && apres().motifRefus == ''
+        && apres().disponibilite == null
+        && recent(apres().inscritLe) && contenuValide(apres()));
+
+      allow update: if equipe() || (
+        estMonTel(avant().telephone)
+        && change(['nom', 'langue', 'metier', 'zone', 'titre', 'description',
+          'whatsapp', 'rayonKm', 'specialites', 'photos', 'prestations',
+          'disponibilite', 'latitude', 'longitude', 'statutProfil', 'motifRefus'])
+        && ((apres().statutProfil == avant().statutProfil
+              && apres().motifRefus == avant().motifRefus)
+            || (avant().statutProfil == 'refuse'
+              && apres().statutProfil == 'enAttente' && apres().motifRefus == ''))
+        && contenuValide(apres()) && dispoValide(apres()));
+
+      allow delete: if equipe();
+    }
+
+    // ----- Contacts : sans numéro du client -----
+    match /contacts/{id} {
+      allow read: if connecte() && (avant().uid == moi()
+        || estMonTel(avant().telArtisan) || equipe());
+      allow create: if equipe() || (connecte() && apres().uid == moi()
+        && apres().keys().hasOnly(['id', 'canal', 'date', 'clientId',
+          'artisanId', 'issue', 'uid', 'telArtisan'])
+        && apres().canal in ['appel', 'whatsapp']
+        && apres().issue in ['inconnue', 'joint', 'nonJoint']
+        && recent(apres().date)
+        && artisan(apres().artisanId).statutProfil == 'valide'
+        && artisan(apres().artisanId).telephone == apres().telArtisan);
+      allow update: if equipe() || (connecte() && avant().uid == moi()
+        && change(['issue'])
+        && apres().issue in ['inconnue', 'joint', 'nonJoint']);
+      allow delete: if equipe() || (connecte() && avant().uid == moi());
+    }
+
+    // ----- Avis : identifiant = artisan_client, donc un seul par client -----
+    match /avis/{id} {
+      function preuve(d) {
+        let p = get(/databases/$(base)/documents/$(d.preuveType)/$(d.preuveId)).data;
+        return p.uid == moi() && p.artisanId == d.artisanId
+          && ((d.preuveType == 'contacts' && p.issue != 'nonJoint')
+            || (d.preuveType == 'rendezVous' && p.statut == 'accepte'));
+      }
+      function cheminSignalement() {
+        return /databases/$(base)/documents/signalements/$('avis_' + id + '_' + moi());
+      }
+
+      allow read: if connecte() && (avant().statut == 'publie'
+        || avant().uid == moi() || equipe());
+
+      allow create: if equipe() || (verifie() && apres().uid == moi()
+        && id == string(apres().artisanId) + '_' + moi()
+        && apres().keys().hasOnly(['id', 'clientId', 'auteur', 'artisanId',
+          'ponctualite', 'qualite', 'respectPrix', 'commentaire', 'date',
+          'statut', 'reponse', 'uid', 'preuveType', 'preuveId', 'nbSignalements'])
+        && apres().statut == 'publie' && apres().reponse == ''
+        && apres().nbSignalements == 0
+        && texte(apres().auteur, 40) && texte(apres().commentaire, 300)
+        && note(apres().ponctualite) && note(apres().qualite) && note(apres().respectPrix)
+        && recent(apres().date)
+        && apres().preuveType in ['contacts', 'rendezVous']
+        && !estMonTel(artisan(apres().artisanId).telephone)
+        && preuve(apres()));
+
+      allow update: if equipe()
+        // L'artisan répond.
+        || (change(['reponse']) && texte(apres().reponse, 500)
+            && estMonTel(artisan(avant().artisanId).telephone))
+        // Un client signale : le compteur avance d'un, et l'avis est masqué à deux.
+        || (verifie() && change(['nbSignalements', 'statut'])
+            && apres().nbSignalements == avant().nbSignalements + 1
+            && apres().statut == (apres().nbSignalements >= 2 ? 'masque' : avant().statut)
+            && !exists(cheminSignalement())
+            && existsAfter(cheminSignalement()));
+
+      allow delete: if equipe();
+    }
+
+    // ----- Rendez-vous -----
+    match /rendezVous/{id} {
+      allow read: if connecte() && (avant().uid == moi()
+        || estMonTel(avant().telArtisan) || equipe());
+      allow create: if equipe() || (verifie() && apres().uid == moi()
+        && apres().keys().hasOnly(['id', 'clientId', 'nomClient', 'artisanId',
+          'date', 'creneau', 'besoin', 'statut', 'uid', 'telArtisan'])
+        && apres().statut == 'enAttente'
+        && texte(apres().nomClient, 40) && texte(apres().besoin, 500)
+        && apres().creneau in ['matin', 'apresMidi', 'soir']
+        && artisan(apres().artisanId).statutProfil == 'valide'
+        && artisan(apres().artisanId).telephone == apres().telArtisan);
+      allow update: if equipe() || (estMonTel(avant().telArtisan) && change(['statut'])
+        && avant().statut == 'enAttente' && apres().statut in ['accepte', 'refuse']);
+      allow delete: if equipe();
+    }
+
+    // ----- Signalements : lus par leur auteur et par l'équipe -----
+    match /signalements/{id} {
+      allow read: if connecte() && (avant().uid == moi() || equipe());
+      allow create: if equipe() || (verifie() && apres().uid == moi()
+        && apres().keys().hasOnly(['id', 'clientId', 'cibleType', 'cibleId',
+          'motif', 'date', 'statut', 'decision', 'uid', 'cibleDoc'])
+        && apres().cibleType in ['avis', 'profil']
+        && id == apres().cibleType + '_' + apres().cibleDoc + '_' + moi()
+        && apres().statut == 'ouvert' && apres().decision == null
+        && texte(apres().motif, 60) && recent(apres().date));
+      allow update, delete: if equipe();
+    }
+  }
+}

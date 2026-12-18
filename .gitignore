@@ -1,0 +1,6 @@
+# Fichiers à ne pas versionner
+*.apk
+*.aab
+.DS_Store
+Thumbs.db
+~$*

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "992687037433",
+    "project_id": "sanai3i-e19cb",
+    "storage_bucket": "sanai3i-e19cb.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:992687037433:android:fbd61ea25e7c064657bb28",
+        "android_client_info": {
+          "package_name": "tn.sanai3i.sanai3i"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBUo4o8-Z8maidM_9gOascjgCWD_APuDtk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
